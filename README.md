@@ -15,10 +15,11 @@ SO-101 arm) under ROS 2 Jazzy.
 | `lekiwi_moveit_config` | MoveIt for the arm on the LeKiwi, with collisions against the base and the ground |
 | `lekiwi_teleop` | the RViz marker follower (`arm_marker`) and the joystick teleop (`joy_teleop`) |
 | `manipulator` | my robot: the stock LeKiwi plus my sensors (lidar, ToF camera, wrist camera); see [Your own robot](#your-own-robot) |
+| `arducam_tof_ros2` | driver for the Arducam ToF camera; built without its node where Arducam's SDK is missing |
 | `pico_lsm6ds3_ros2` | driver and orientation fusion for the Pico + LSM6DS3 USB IMU; see [IMU](#imu) |
 
 Each package has a README with the details. Third-party drivers: `ldlidar_stl_ros2` (LD19
-lidar, submodule in `src/`) and `arducam_rclpy_tof_pointcloud` (Arducam ToF, a symlink into the
+lidar, submodule in `src/`) and, in Python, `arducam_rclpy_tof_pointcloud` (Arducam ToF, a symlink into the
 `third_party/Arducam_tof_camera` submodule, see `third_party/README.md`). `colcon.meta` holds
 per-package build settings (a compile fix for `ldlidar_stl_ros2` on Jazzy); colcon reads it
 from the workspace root.

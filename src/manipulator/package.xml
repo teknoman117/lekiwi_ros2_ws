@@ -38,8 +38,8 @@
   <exec_depend>nav2_velocity_smoother</exec_depend>
   <exec_depend>nav2_collision_monitor</exec_depend>
   <exec_depend>nav2_map_server</exec_depend>  <!-- map_saver_cli -->
-  <!-- The sensor drivers are not dependencies: ldlidar_stl_ros2 and
-       arducam_rclpy_tof_pointcloud are submodules in src/, the Arducam SDK and camera_ros need
+  <!-- The sensor drivers are not dependencies: ldlidar_stl_ros2, arducam_tof_ros2 and
+       arducam_rclpy_tof_pointcloud are submodules, the Arducam SDK and camera_ros need
        the Pi 5 camera stack. sensors.launch.py skips drivers that are not installed. -->
 
   <export>

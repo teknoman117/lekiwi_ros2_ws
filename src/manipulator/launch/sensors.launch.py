@@ -4,9 +4,14 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription, LogInfo, OpaqueFunction
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
-from launch_ros.actions import Node
+from launch_ros.actions import ComposableNodeContainer, Node
+from launch_ros.descriptions import ComposableNode
 
 from ament_index_python.packages import PackageNotFoundError, get_package_share_directory
+from ament_index_python.resources import has_resource
+
+# One process for the drivers that are components (the ToF camera, the IMU and Madgwick)
+CONTAINER = 'sensors_container'
 
 
 def enabled(context, name):
@@ -25,6 +30,8 @@ def sensors(context):
     # Each driver starts when enabled and installed; a missing driver is reported, not fatal.
     config = os.path.join(get_package_share_directory('manipulator'), 'config')
     actions = []
+    components = []           # loaded into CONTAINER when it starts
+    needs_container = False   # imu.launch.py loads its own components into it
 
     def missing(name, package):
         actions.append(LogInfo(msg=f'{name}: driver package {package} is not installed; skipped'))
@@ -57,16 +64,28 @@ def sensors(context):
             missing('lidar', 'ldlidar_stl_ros2')
 
     if enabled(context, 'tof'):
-        if available('arducam_rclpy_tof_pointcloud'):
+        tof = {
+            'name': 'tof',
+            'remappings': [('point_cloud', '/tof/points'), ('depth_frame', '/tof/depth')],
+        }
+        tof_params = os.path.join(config, 'arducam_tof.yaml')
+        video_index = LaunchConfiguration('tof_video_index').perform(context)
+        cpp = LaunchConfiguration('tof_driver').perform(context) == 'cpp'
+        # Without Arducam's SDK the package is built without its component, so look for that
+        if cpp and not has_resource('rclcpp_components', 'arducam_tof_ros2'):
+            actions.append(LogInfo(msg='tof: arducam_tof_ros2 is not installed, or was built '
+                                       "without Arducam's SDK; trying the Python driver"))
+            cpp = False
+        if cpp:
+            components.append(ComposableNode(
+                package='arducam_tof_ros2', plugin='arducam_tof_ros2::TofNode',
+                parameters=[tof_params, {'video_index': video_index}],
+                extra_arguments=[{'use_intra_process_comms': True}], **tof))
+        elif available('arducam_rclpy_tof_pointcloud'):
             # Arducam's publisher with the cloud in tof_optical_frame (scripts/arducam_tof_node.py)
             actions.append(Node(
-                package='manipulator', executable='arducam_tof_node.py', name='tof',
-                output='screen',
-                arguments=['--video-index',
-                           LaunchConfiguration('tof_video_index').perform(context)],
-                parameters=[os.path.join(config, 'arducam_tof.yaml')],
-                remappings=[('point_cloud', '/tof/points'), ('depth_frame', '/tof/depth')],
-            ))
+                package='manipulator', executable='arducam_tof_node.py', output='screen',
+                arguments=['--video-index', video_index], parameters=[tof_params], **tof))
         else:
             missing('tof', 'arducam_rclpy_tof_pointcloud')
 
@@ -82,6 +101,7 @@ def sensors(context):
 
     if enabled(context, 'imu'):
         if available('pico_lsm6ds3_ros2'):
+            needs_container = True
             # The driver (/imu/data_raw) and Madgwick (/imu/data), in imu_link. No TF from
             # Madgwick: robot_localization owns odom -> base_footprint once the IMU is fused.
             # imu_stationary_source decides when the gyro bias is measured. Not "both" by
@@ -94,12 +114,21 @@ def sensors(context):
                     'device': LaunchConfiguration('imu_device').perform(context),
                     'frame_id': 'imu_link',
                     'publish_tf': 'false',
+                    'container': f'/{CONTAINER}',
+                    'driver': LaunchConfiguration('imu_driver').perform(context),
                     'stationary_source':
                         LaunchConfiguration('imu_stationary_source').perform(context),
                 }.items(),
             ))
         else:
             missing('imu', 'pico_lsm6ds3_ros2')
+
+    if components or needs_container:
+        # Single-threaded is enough: the drivers read their devices in threads of their own, so
+        # the executor has little more than Madgwick's callback.
+        actions.append(ComposableNodeContainer(
+            package='rclcpp_components', executable='component_container', name=CONTAINER,
+            namespace='', output='screen', composable_node_descriptions=components))
     return actions
 
 
@@ -117,14 +146,21 @@ def generate_launch_description():
                                           'publishes /scan_raw, laser_filters /scan '
                                           '(config/lidar_filter.yaml)'),
         DeclareLaunchArgument('tof', default_value='true', description='Arducam ToF camera'),
+        DeclareLaunchArgument('tof_driver', default_value='cpp', choices=['cpp', 'python'],
+                              description='cpp: arducam_tof_ros2, in the sensors container '
+                                          '(python if it is not built); python: '
+                                          'arducam_tof_node.py, a separate process'),
         DeclareLaunchArgument('tof_video_index', default_value='auto',
                               description="The ToF camera's /dev/videoN, or auto: the video "
                                           'device of the media device with the arducam-pivariety '
-                                          'sensor (media-ctl)'),
+                                          'sensor'),
         DeclareLaunchArgument('wrist_camera', default_value='true',
                               description='Pi Camera Module 3 on the wrist'),
         DeclareLaunchArgument('imu', default_value='true',
                               description='Pico + LSM6DS3 IMU (pico_lsm6ds3_ros2)'),
+        DeclareLaunchArgument('imu_driver', default_value='cpp', choices=['cpp', 'python'],
+                              description='cpp: the driver in the sensors container; python: '
+                                          'the Python driver, a separate process'),
         DeclareLaunchArgument('imu_stationary_source', default_value='imu',
                               description='When the IMU driver measures the gyro bias: imu (the '
                                           'IMU at rest), odom (the wheel odometry still) or both'),

@@ -6,7 +6,7 @@ the LeKiwi project:
 | Sensor | Mounted on | Frames (the drivers' `frame_id`) | Driver |
 |---|---|---|---|
 | LDROBOT LD19 lidar (LD06 also works) | `upper_plate_link`: base 100 mm back, 35 mm up | `lidar_link` (scan centre) | `ldlidar_stl_ros2` (submodule `src/ldlidar_stl_ros2`) |
-| Arducam ToF camera (frames only: the point cloud's origin, no geometry) | `base_link`: 100 mm forward, 30 mm up (the stock chassis camera's place) | `tof_link`, `tof_optical_frame` | Arducam's `arducam_rclpy_tof_pointcloud` (submodule, `third_party/`), run by `scripts/arducam_tof_node.py` |
+| Arducam ToF camera (frames only: the point cloud's origin, no geometry) | `base_link`: 100 mm forward, 30 mm up (the stock chassis camera's place) | `tof_link`, `tof_optical_frame` | `arducam_tof_ros2` (submodule `src/arducam_tof_ros2`); or, in Python, Arducam's `arducam_rclpy_tof_pointcloud` (submodule, `third_party/`), run by `scripts/arducam_tof_node.py` |
 | Pico 2 + LSM6DS3 IMU (USB) | `upper_plate_link`: 30 mm back, 70 mm left, 4 mm up | `imu_link` (frame only) | `pico_lsm6ds3_ros2` (submodule `src/pico_lsm6ds3_ros2`): `/imu/data_raw`, `/imu/data` (Madgwick orientation) |
 | Raspberry Pi Camera 3 on a custom mount | `gripper_link` (turns with `wrist_roll`) | `wrist_camera_link`, `wrist_camera_optical_frame` (frames only) | `camera_ros` (TODO) |
 
@@ -30,7 +30,9 @@ ros2 launch manipulator workstation.launch.py
   `sensors.launch.py` (`sensors:=false` to leave the drivers out).
 - `sensors.launch.py`: `lidar`, `lidar_filter` (the robot out of `/scan`, below), `imu`, `imu_device`, `imu_stationary_source`, `lidar_model` (`LDLiDAR_LD19`, or `LDLiDAR_LD06`), `lidar_port`
   (default `/dev/ldlidar`, the symlink the driver's udev rule creates), `tof`, `wrist_camera`. A driver that is not installed
-  is skipped with a message.
+  is skipped with a message. The ToF camera, the IMU driver and Madgwick are C++ components in one
+  process, `sensors_container`, to save CPU; if it crashes, all three stop. `tof_driver:=python`
+  and `imu_driver:=python` run the Python drivers instead, each in its own process.
 - `workstation.launch.py`: `lekiwi_bringup`'s `workstation.launch.py` with this package's MoveIt
   and RViz configs (the robot model with the sensors; LaserScan `/scan`, PointCloud2
   `/tof/points`, Image `/wrist_camera/image_raw`), plus the navigation displays (below).
@@ -147,15 +149,18 @@ controller warns that it misses its 20 Hz rate on the Pi).
   `sudo udevadm control --reload-rules && sudo udevadm trigger`). It needs a compile fix on Jazzy
   (a missing `#include <pthread.h>`), given in the workspace's `colcon.meta`. Do not run the
   driver's own launch files: they publish an example `base_link -> base_laser` transform.
-- **Arducam ToF**: Arducam's publisher, run by `scripts/arducam_tof_node.py` (node `tof`), which
-  stamps the cloud with `frame_id` (`tof_optical_frame`): Arducam's node always uses `map`.
-  Topics `/tof/points` (PointCloud2) and `/tof/depth` (Float32MultiArray, metres). It opens the
-  camera at its own video device (`tof_video_index`, default `auto`: the media device with the
-  `arducam-pivariety` sensor, via `media-ctl`). Arducam's node always opens `/dev/video0`, which
-  on a Pi 5 with the Camera Module 3 can be the other camera ("I2C bus name doesn't match any bus
-  present!"); which port comes first can change with kernel updates and reboots. Needs
-  Arducam's SDK (the `ArducamDepthCamera` Python module) and the camera's driver on the Pi; without
-  them the node exits with a message.
+- **Arducam ToF**: `arducam_tof_ros2`, node `tof` in `sensors_container`. Topics `/tof/points`
+  (PointCloud2, in `tof_optical_frame`) and `/tof/depth` (Float32MultiArray, metres), once per
+  camera frame. It opens the camera at its own video device (`tof_video_index`, default `auto`: the
+  media device with the `arducam-pivariety` sensor), because on a Pi 5 with the Camera Module 3
+  `/dev/video0` can be the other camera, and which port comes first can change with kernel updates
+  and reboots. While it finds no ToF camera it keeps looking, and opens no other. Needs the camera's driver on the Pi, and Arducam's C++ SDK when the workspace is
+  built (`src/arducam_tof_ros2/README.md`).
+
+  Without that SDK, or with `tof_driver:=python`, `sensors.launch.py` runs Arducam's own publisher
+  through `scripts/arducam_tof_node.py`, with the same topics, frame and video device search (via
+  `media-ctl`). It needs the `ArducamDepthCamera` Python module; without it the node exits with a
+  message.
 
 - **IMU**: `pico_lsm6ds3_ros2` (Pico 2 + LSM6DS3 over USB HID; firmware
   `teknoman117/pico-lsm6ds3-hid`), started by `sensors.launch.py` with `publish_tf:=false`. The

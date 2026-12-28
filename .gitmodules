@@ -28,3 +28,6 @@
 [submodule "src/pico_lsm6ds3_ros2"]
 	path = src/pico_lsm6ds3_ros2
 	url = https://github.com/teknoman117/pico_lsm6ds3_ros2
+[submodule "src/arducam_tof_ros2"]
+	path = src/arducam_tof_ros2
+	url = https://github.com/teknoman117/arducam_tof_ros2
