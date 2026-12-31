@@ -115,7 +115,7 @@ command (`cmd_vel_timeout`).
    that the box removes all of the arm, and nothing outside the robot.
 4. `robot_radius` (0.18 m in `config/nav2_params.yaml`): the base plus the stowed arm.
 
-**Build a map**: `nav:=mapping` (Docker: `--profile mapping`, see the workspace README). Drive around slowly with the joystick,
+**Build a map**: `nav:=mapping` (container: `docker/compose.robot.mapping.yaml`, see the workspace README). Drive around slowly with the joystick,
 and turn slowly (under ~0.5 rad/s): the LD19 takes 0.1 s per turn, so a fast turn smears the
 scan. Go back to rooms already seen to close loops. Then save it, in the robot's `shell`:
 
@@ -128,9 +128,9 @@ ros2 run nav2_map_server map_saver_cli -f /maps/apartment \
 
 You can already send goals while mapping (RViz: 2D Goal Pose).
 
-**Navigate in it**: `nav:=localization map:=/maps/apartment` (Docker: `--profile localization`,
-the map from `NAV_MAP`, default `/maps/apartment`; `/maps` is `MAPS_DIR` on the host, default
-`lekiwi_ros2_ws/maps`).
+**Navigate in it**: `nav:=localization map:=/maps/apartment` (container:
+`docker/compose.robot.localization.yaml`, the map from `NAV_MAP`, default `/maps/apartment`; `/maps`
+is `MAPS_DIR` on the host, default `maps` next to `docker/`).
 In RViz, set the fixed frame to `map`, give the robot's pose with 2D Pose Estimate, then goals
 with 2D Goal Pose. Localization matches each scan against the map and a rolling buffer of the
 last scans, `localization_scan_buffer_size` (default 30, about the last 6 m of travel; mapping
@@ -168,7 +168,7 @@ controller warns that it misses its 20 Hz rate on the Pi).
   `both` also requires the wheel odometry to be still, but then nothing is measured without
   odometry (early in the bringup, `limp:=true`), and the driver publishes uncorrected rates. `/imu/data_raw` (rates, acceleration) and `/imu/data` (plus Madgwick's
   orientation), in `imu_link`. On the robot's host the event node must be readable by the
-  container's input group (`INPUT_GID`); `/dev/input` is already passed in.
+  container's input group (`INPUT_GID`; with podman, your own groups).
 
   **IMU axes**: the model takes the chip's axes to match the base's (x forward, y left, z up).
   Check after mounting, with `ros2 topic echo /imu/data_raw`:
@@ -182,10 +182,8 @@ controller warns that it misses its 20 Hz rate on the Pi).
 
 ## TODO (needs the Pi 5 and the cameras)
 
-- The Arducam SDK and the ToF camera's driver on the Pi 5, natively, then in the robot image.
 - `camera_ros` built against Raspberry Pi's libcamera (the Pi 5 needs it); its camera id and
   whether it takes `frame_id` (`config/pi_camera3.yaml`).
 - The lidar's 0 degree direction: check `/scan` in RViz against an object in front of the robot.
-- Docker: the camera stack (Arducam SDK, Raspberry Pi libcamera, `camera_ros`) in the robot
-  image, and the camera devices in `docker/compose.robot.yaml`. The lidar is passed in already
-  (`LIDAR_DEVICE`, set by `docker/setup-env.sh robot` when `/dev/ldlidar` exists).
+- The robot image: Raspberry Pi's libcamera and `camera_ros`, for the wrist camera. It has the lidar,
+  the ToF camera (with Arducam's SDK) and the IMU.

@@ -1,27 +1,18 @@
-# Override for running the robot side without the servo board (mock hardware), e.g. on a
-# workstation for testing, in any of compose.robot.yaml's modes:
+# Override for running a robot mode without the robot (mock hardware), e.g. on a workstation for
+# testing. No devices are passed in, except joysticks. docker compose only: podman-compose 1.0.6
+# does not know !override.
 #   docker compose -f docker/compose.robot.yaml -f docker/compose.robot.mock.yaml up --build
-#   docker compose -f docker/compose.robot.yaml -f docker/compose.robot.mock.yaml --profile mapping up --build
-x-mock: &mock
-  devices: !reset []                # no servo board (the lidar too: run sensors:=false)
-  environment:
-    ROS_DOMAIN_ID: ${ROS_DOMAIN_ID:-0}
-    ROS_DISCOVERY_SERVER: 127.0.0.1:${DISCOVERY_PORT:-11811}
-  restart: "no"
-
+#   docker compose -f docker/compose.robot.mapping.yaml -f docker/compose.robot.mock.yaml up --build
 services:
+  discovery:
+    restart: "no"
   robot:
-    <<: *mock
-    command: >-
-      ros2 launch ${ROBOT_LAUNCH:-manipulator robot.launch.py} use_mock_hardware:=true
-      marker_mode:=${MARKER_MODE:-free} joy:=${ROBOT_JOY:-false}
-  mapping:
-    <<: *mock
-    command: >-
-      ros2 launch manipulator robot.launch.py use_mock_hardware:=true nav:=mapping
-      marker_mode:=${MARKER_MODE:-free} joy:=${ROBOT_JOY:-false}
-  localization:
-    <<: *mock
-    command: >-
-      ros2 launch manipulator robot.launch.py use_mock_hardware:=true nav:=localization
-      map:=${NAV_MAP:-/maps/apartment} marker_mode:=${MARKER_MODE:-free} joy:=${ROBOT_JOY:-false}
+    volumes: !override
+      - /dev/shm:/dev/shm
+      - /dev/input:/dev/input
+      - ${MAPS_DIR:-../maps}:/maps
+    device_cgroup_rules:
+      - 'c 13:* rmw'                  # input devices
+    environment:
+      USE_MOCK_HARDWARE: "true"
+    restart: "no"

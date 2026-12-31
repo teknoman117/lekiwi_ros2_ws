@@ -1,0 +1,18 @@
+# A shell on the robot with the workspace sourced, for the ros2 CLI, next to any mode:
+#   podman-compose -f docker/compose.robot.shell.yaml run --rm shell      # or: docker compose
+# A project of its own, so that starting or stopping a mode leaves it alone.
+name: lekiwi-shell
+
+services:
+  shell:
+    extends:
+      file: compose.robot.common.yaml
+      service: base
+    image: ${ROBOT_IMAGE:-lekiwi:robot}
+    environment:
+      ROS_SUPER_CLIENT: "TRUE"        # sees the whole graph (ros2 node list, topic echo, ...)
+    volumes:
+      - ${MAPS_DIR:-../maps}:/maps    # to save a map
+    stdin_open: true
+    tty: true
+    command: bash

@@ -59,68 +59,115 @@ The diagram's source is `docs/architecture.dot`; run `docs/make_architecture.sh`
 
 ## Docker (recommended)
 
-`docker/` builds two images on the machine that runs them (amd64 or arm64, from the
-multi-arch `ros:jazzy-ros-base`), and runs them with host networking and a Fast DDS
-discovery server on the robot:
+`docker/` builds two images (amd64 or arm64, from the multi-arch `ros:jazzy-ros-base`), and runs
+them with host networking and a Fast DDS discovery server on the robot. The workstation uses
+`docker compose`. The robot uses podman, rootless, with `podman-compose` (also Ubuntu 24.04's old
+1.0.6), or `docker compose`: the same files and arguments, and for docker also
+`-f docker/compose.robot.docker.yaml` after the mode's file.
 
 | | Runs |
 |---|---|
-| `compose.robot.yaml` (robot) | `discovery`: the Fast DDS discovery server on UDP 11811; `robot`: `robot.launch.py`; `mapping`, `localization` (profiles): navigation; `imu` (profile): the IMU validation stack, RViz on the workstation ([IMU](#imu)) |
+| `compose.robot.yaml` | `discovery`: the Fast DDS discovery server on UDP 11811; `robot`: `robot.launch.py` |
+| `compose.robot.mapping.yaml`, `compose.robot.localization.yaml` | the same with navigation ([Navigation](#navigation)) |
+| `compose.robot.sensors.yaml` | only the sensors (lidar, ToF camera, IMU): no servo bus, nothing moves |
+| `compose.robot.imu.yaml` | the IMU validation stack, RViz on the workstation ([IMU](#imu)) |
+| `compose.robot.shell.yaml` | a shell with the workspace sourced, next to any mode |
 | `compose.workstation.yaml` (workstation) | `workstation`: `workstation.launch.py` (RViz, joystick driver), connected to the robot's discovery server; `imu` (profile): the IMU validation, no robot; `imu-robot` (profile): RViz for the IMU validation on the robot ([IMU](#imu)) |
 
 The robot's nodes find each other through the server at `127.0.0.1`; the workstation's
 through the server at `ROBOT_IP`. The workstation runs as a super client, so RViz and
 `ros2` commands see the whole graph. Multicast discovery is not used.
 
-Check out the submodules first (`git submodule update --init`). On each machine, from the
-workspace root:
+Check out the submodules first (`git submodule update --init`). From the workspace root:
 
 ```bash
-# robot
-docker/setup-env.sh robot                                   # writes docker/.env: ids, devices
-docker compose -f docker/compose.robot.yaml up --build -d
-docker compose -f docker/compose.robot.yaml logs -f robot
+# on the workstation: build the robot's image and install it on the robot (next section)
+docker/deploy-robot.sh <user>@<robot>
+
+# on the robot, in ~/lekiwi
+podman-compose -f docker/compose.robot.yaml up -d
+podman-compose -f docker/compose.robot.yaml logs -f robot
 
 # workstation
-ROBOT_IP=<robot address> docker/setup-env.sh workstation    # writes docker/.env
+docker/configure.sh --role workstation --robot-ip <robot address>    # writes docker/.env
 docker compose -f docker/compose.workstation.yaml up --build
 ```
 
-- **Settings** come from the environment or `docker/.env` (the environment wins); see
-  `docker/.env.example`. `ROBOT_IP` is required on the workstation. `setup-env.sh` detects the
-  user and group ids and the devices; rerun it after logging in again (the X authority file can
-  move) or changing hardware.
-- **Launch options** are environment variables: `MARKER_MODE`, `MARKER_SPEED`, `LIMP`,
-  `ROBOT_JOY` / `WORKSTATION_JOY` (where the joystick is plugged in), `JOY_DEVICE`,
-  `JOY_DEADZONE`, `SERIAL_DEVICE` (use the stable `/dev/serial/by-id/...` link), `LIDAR_DEVICE`
-  (`/dev/ldlidar`, or `/dev/null` without a lidar), e.g.
-  `MARKER_MODE=planar docker compose -f docker/compose.robot.yaml up -d`.
-- **CLI**: `docker compose -f docker/compose.robot.yaml run --rm shell` (or the workstation
-  file) opens a shell with the workspace sourced, as a super client.
-- **Modes** are Compose profiles, one robot service each: `robot` (the default, from
-  `COMPOSE_PROFILES` in `docker/.env`), `mapping` and `localization` (Navigation, below), e.g.
-  `docker compose -f docker/compose.robot.yaml --profile mapping up -d`. One at a time: stop the
-  running mode before starting another. The workstation's are `workstation` (the default,
-  `COMPOSE_PROFILES=workstation` from `setup-env.sh workstation`; rerun it if a plain `up` says
+### Building the robot's image on the workstation
+
+The Pi builds the image slowly, so `docker/deploy-robot.sh` builds it on the workstation, for arm64,
+where qemu runs the arm64 programs:
+
+1. **Build** with podman or docker (`--engine`). Only what changed is built again: the dependencies
+   are a layer of their own, and `ccache` keeps the compiled files.
+2. **Check** in the image, still with qemu, that the packages and the sensor drivers are there.
+3. **Send** through a registry on the workstation, which the robot reaches through the ssh
+   connection: no account, no open port, no setting on the robot. The first time the robot downloads
+   the whole image, later only the layers that changed.
+4. **Install** the compose files and `docker/.env` on the robot, in `~/lekiwi` (`--dir`). The
+   image's tag is the workspace's commit, and `ROBOT_IMAGE` in that `.env` names it.
+
+The first build takes about an hour (the ROS packages, under emulation), and so does one after a
+change in a `package.xml` or the Dockerfile. After a change in the source it is minutes, and the
+robot downloads about 30 MB.
+
+It never starts or stops the robot: do that on the robot, with the arm clear. To go back to an older
+image: `docker/deploy-robot.sh --image <tag> <user>@<robot>`.
+
+The workstation needs qemu's user emulation, statically linked, and for docker also registered with
+the kernel with the flag `F` (Debian and Ubuntu: `qemu-user-static`; Gentoo:
+`QEMU_BINFMT_FLAGS=OCF` in `/etc/conf.d/qemu-binfmt`, and the service `qemu-binfmt`). Rootless podman
+does not need it registered: the script does that for podman only, without root.
+
+To build on the robot instead: `docker/configure.sh --role robot` in the workspace there, then
+`podman-compose -f docker/compose.robot.yaml up --build -d`.
+
+### Using it
+
+- **Settings** are in `docker/.env`, one for each machine; no command needs an environment variable.
+  `configure.sh` writes it: it detects the user and group ids and the devices, keeps the other
+  settings, and takes each of them as an option (`docker/.env.example` has them all). Rerun it after
+  logging in again (the X authority file can move) or changing hardware. The workstation needs
+  `--robot-ip`.
+- **Launch options** are settings too: `--marker-mode`, `--marker-speed`, `--limp`, `--robot-joy` /
+  `--workstation-joy` (where the joystick is plugged in), `--joy-device`, `--joy-deadzone`,
+  `--serial-device` (use the stable `/dev/serial/by-id/...` link). They stay until changed, and `up -d`
+  applies them:
+  ```bash
+  docker/configure.sh --role robot --marker-mode planar
+  podman-compose -f docker/compose.robot.yaml up -d
+  ```
+- **CLI**: `podman-compose -f docker/compose.robot.shell.yaml run --rm shell` (on the workstation:
+  `docker compose -f docker/compose.workstation.yaml run --rm shell`) opens a shell with the
+  workspace sourced, as a super client.
+- **Modes** of the robot are files, `docker/compose.robot*.yaml`. In each the service is called
+  `robot`, so only one runs: `up -d` with another file stops the running mode and starts that one.
+  The workstation's modes are Compose profiles: `workstation` (the default,
+  `COMPOSE_PROFILES=workstation` from `configure.sh --role workstation`; rerun it if a plain `up` says
   no service is selected) and `imu` ([IMU](#imu)).
 - **Stopping** sends SIGINT, like Ctrl-C: the servo driver stops the wheels only on a clean
-  shutdown. `docker compose -f docker/compose.robot.yaml --profile '*' down` stops any mode (a
-  plain `down` only the default one).
+  shutdown. `podman-compose -f docker/compose.robot.yaml down` stops any mode.
 - **Without the robot** (mock hardware), e.g. on the workstation:
   `docker compose -f docker/compose.robot.yaml -f docker/compose.robot.mock.yaml up --build`,
-  and `ROBOT_IP=127.0.0.1` for the workstation side.
-- The containers run as a user with your uid, in the host groups of the servo port, the
-  joystick and the GPU, not as root (root ignores the servo port's exclusive lock).
+  and `docker/configure.sh --role workstation --robot-ip 127.0.0.1` for the workstation side.
+- The containers run as your user, in the host groups of the servo port, the cameras, the
+  joystick and the GPU, not as root (in rootless podman the user is called root, but outside the
+  container it is you; the real root ignores the servo port's exclusive lock).
 - **One uid per host.** Fast DDS passes data between processes on the same host through shared
   memory, and a process cannot write into another user's segments. Any other ROS process on the
   robot (or on the workstation) must run as the same uid: a root container, or
   `docker exec -u root`, receives nothing from the robot's nodes, silently.
+- **Firewall**: the workstation must accept UDP 7400-7649 from the robot (Fast DDS's ports for domain
+  0; 250 higher for each domain number), and the robot UDP 11811 and the same range from the
+  workstation. Otherwise RViz receives nothing.
 - **CLI tools need a super client.** With a discovery server, an ordinary node only learns about
   the topics it uses, so `ros2 topic list` or `echo` show nothing. The `shell` services set
   `ROS_SUPER_CLIENT=TRUE`; elsewhere, set it and `ROS_DISCOVERY_SERVER` yourself. `ros2 topic
   pub` publishes, but its `-w 1` (wait for a subscriber) avoids sending before discovery is done.
-- The robot's `restart: unless-stopped` brings it back after a reboot. Keep the arm clear when
-  the robot powers up.
+- **After a reboot** `restart: unless-stopped` starts the robot again with docker: keep the arm clear
+  when it powers up. Rootless podman does not: start it yourself.
+- **Rootless podman stops with your last session** on the robot: containers started over ssh end when
+  you log out. `sudo loginctl enable-linger $USER`, once, keeps them running.
 
 ## Setup without Docker
 
@@ -223,7 +270,7 @@ ros2 launch manipulator workstation.launch.py    # workstation
 With Docker these are the defaults (`ROBOT_LAUNCH`, `WORKSTATION_LAUNCH`; set them to
 `lekiwi_bringup robot.launch.py` / `lekiwi_bringup workstation.launch.py` for the stock robot). See
 `manipulator/README.md` for the sensors, navigation (slam_toolbox and Nav2: `nav:=mapping`,
-`nav:=localization`; Docker profiles `mapping`, `localization`) and regenerating the collision pairs, and
+`nav:=localization`; `docker/compose.robot.mapping.yaml`, `compose.robot.localization.yaml`) and regenerating the collision pairs, and
 `lekiwi_moveit_config/README.md` for what such a package needs.
 
 ## Navigation
@@ -233,16 +280,14 @@ slam_toolbox and Nav2 (MPPI, omni motion model), on the robot with my model (`ma
 wins over Nav2. Details, the velocity chain and tuning: `manipulator/README.md`, Navigation.
 
 Each stage is a separate launch of the robot; the workstation runs `workstation.launch.py` (RViz)
-throughout. Below, native first, then Docker, where each mode is a Compose profile of
-`docker/compose.robot.yaml` (`robot`, `mapping`, `localization`). Docker's `/maps` is `MAPS_DIR`
-on the host (default `lekiwi_ros2_ws/maps`, created by `setup-env.sh robot`). Docker, between
-stages:
+throughout. Below, native first, then the container, where each mode is a file in `docker/`. The
+container's `/maps` is `MAPS_DIR` on the host (default `maps`, next to `docker/`, created by
+`configure.sh --role robot`). Between stages, with containers:
 
 ```bash
-C="docker compose -f docker/compose.robot.yaml"
-$C --profile '*' down                       # stop whichever mode runs
-$C --profile mapping up -d                  # start the next one (mapping, localization, robot)
-$C logs -f mapping                          # its log: the service has the profile's name
+podman-compose -f docker/compose.robot.mapping.yaml up -d         # replaces the running mode
+podman-compose -f docker/compose.robot.mapping.yaml logs -f robot # its log
+podman-compose -f docker/compose.robot.mapping.yaml down          # stop
 ```
 
 **0. Once: check the base and the lidar** (`nav:=false`, the default). Odometry against a tape
@@ -253,15 +298,15 @@ measure, and the scan steady in RViz (Fixed Frame `odom`) while the robot turns:
 
 ```bash
 mkdir -p ~/maps
-ros2 launch manipulator robot.launch.py nav:=mapping          # Docker: --profile mapping up -d
+ros2 launch manipulator robot.launch.py nav:=mapping          # or compose.robot.mapping.yaml
 ```
 
 In RViz, set Fixed Frame to `map`. Stow the arm (the lidar filter only removes the robot when
 the arm is over the base). Drive with the joystick, slowly, turning under ~0.5 rad/s, through
 every room, and back into rooms already seen so that slam_toolbox closes the loops.
 
-**2. Save it**, while the mapping launch still runs (another terminal on the robot; Docker:
-`docker compose -f docker/compose.robot.yaml run --rm shell`, with `/maps/apartment`):
+**2. Save it**, while the mapping launch still runs (another terminal on the robot; container:
+`podman-compose -f docker/compose.robot.shell.yaml run --rm shell`, with `/maps/apartment`):
 
 ```bash
 ros2 service call /slam_toolbox/serialize_map slam_toolbox/srv/SerializePoseGraph \
@@ -277,7 +322,7 @@ spin map subscription"), hence the longer timeout.
 
 ```bash
 ros2 launch manipulator robot.launch.py nav:=localization map:=$HOME/maps/apartment
-        # Docker: --profile localization up -d (the map: NAV_MAP, default /maps/apartment)
+        # or compose.robot.localization.yaml (the map: NAV_MAP, default /maps/apartment)
 ```
 
 In RViz (Fixed Frame `map`):
@@ -314,7 +359,7 @@ fusion and RViz, which shows the IMU's orientation as axes and a box. Tilt and t
 they follow.
 
 ```bash
-docker/setup-env.sh workstation       # once: finds the IMU (IMU_DEVICE) and sets the profiles
+docker/configure.sh --role workstation       # once: finds the IMU (IMU_DEVICE) and sets the profiles
 docker compose -f docker/compose.workstation.yaml --profile imu up
 docker compose -f docker/compose.workstation.yaml run --rm imu ros2 topic hz /imu/data_raw  # ~210 Hz
 ```
@@ -335,9 +380,8 @@ robot model has it on the top plate), and the robot's `sensors.launch.py` starts
 driver.
 
 ```bash
-# robot (Docker; stop any robot mode first)
-docker compose -f docker/compose.robot.yaml --profile '*' down
-docker compose -f docker/compose.robot.yaml --profile imu up -d
+# robot (container; replaces the running mode)
+podman-compose -f docker/compose.robot.imu.yaml up -d
 # robot (native), with the discovery server running and ROS_DISCOVERY_SERVER set
 ros2 launch manipulator imu_test_robot.launch.py
 

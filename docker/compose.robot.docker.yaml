@@ -1,0 +1,8 @@
+# Override for the robot modes that use the hardware, with docker on the robot: lets the container
+# open the devices in /dev (the groups in compose.robot.common.yaml decide which). Rootless podman
+# does not need it, and refuses it.
+#   docker compose -f docker/compose.robot.yaml -f docker/compose.robot.docker.yaml up -d
+services:
+  robot:
+    device_cgroup_rules:
+      - 'c *:* rmw'

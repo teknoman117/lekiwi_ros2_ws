@@ -4,14 +4,13 @@
 # Each mode is a Compose profile. docker/.env sets COMPOSE_PROFILES=workstation, so a plain "up"
 # starts the workstation; --profile picks another mode instead:
 #
-#   docker/setup-env.sh workstation                        # once: writes docker/.env
-#   ROBOT_IP=<robot address> docker compose -f docker/compose.workstation.yaml up --build
+#   docker/configure.sh --role workstation --robot-ip <robot address>   # once
+#   docker compose -f docker/compose.workstation.yaml up --build
 #   docker compose -f docker/compose.workstation.yaml run --rm shell   # ros2 CLI
 #   docker compose -f docker/compose.workstation.yaml --profile imu up # IMU validation, no robot
 #   docker compose -f docker/compose.workstation.yaml --profile imu-robot up  # the IMU on the robot
 #
-# ROBOT_IP comes from the environment or docker/.env (see .env.example). The imu profile does
-# not use it; imu-robot does.
+# ROBOT_IP comes from docker/.env. The imu profile does not use it; imu-robot does.
 name: lekiwi-workstation
 
 x-workstation: &workstation
@@ -50,7 +49,7 @@ services:
       - /dev/dri:/dev/dri
     device_cgroup_rules:
       - 'c 13:* rmw'                  # input devices
-    # The host groups of the GPU and the joystick. Compose rejects repeated ids: setup-env.sh
+    # The host groups of the GPU and the joystick. Compose rejects repeated ids: configure.sh
     # replaces a repeat with an unused id (65534, 65533), and the defaults are distinct.
     group_add:
       - "${VIDEO_GID:-44}"
@@ -96,7 +95,7 @@ services:
       - "${VIDEO_GID:-44}"
       - "${RENDER_GID:-65534}"
       - "${INPUT_GID:-65533}"
-    # IMU_DEVICE: the IMU's /dev/input/by-id/...-event-* link (setup-env.sh finds it). Empty:
+    # IMU_DEVICE: the IMU's /dev/input/by-id/...-event-* link (configure.sh finds it). Empty:
     # the driver opens the first /dev/input/by-id/usb-2e8a_LSM6DS3*-event-*, and waits for one.
     command: >-
       ros2 launch pico_lsm6ds3_ros2 validation.launch.py
@@ -104,7 +103,7 @@ services:
       rviz:=${WORKSTATION_RVIZ:-true}
     stop_signal: SIGINT
 
-  # The IMU check with the IMU on the robot (compose.robot.yaml, profile imu, runs the whole IMU
+  # The IMU check with the IMU on the robot (compose.robot.imu.yaml runs the whole IMU
   # stack there): only RViz here. Through the robot's discovery server, like the workstation
   # service.
   #

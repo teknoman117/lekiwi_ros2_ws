@@ -1,25 +1,29 @@
 # syntax=docker/dockerfile:1
 #
-# LeKiwi images, built on the machine that runs them (amd64 or arm64; ros:jazzy-ros-base is
-# published for both). Build context: the workspace root (lekiwi_ros2_ws), with the submodules
+# LeKiwi images, for amd64 and arm64 (ros:jazzy-ros-base is published for both). Built with docker
+# or podman, on the machine that runs them or, for the robot, on a workstation with emulation
+# (deploy-robot.sh). Build context: the workspace root (lekiwi_ros2_ws), with the submodules
 # checked out. Targets:
 #
 #   robot        everything that runs on the robot: the servo driver and controllers, MoveIt,
-#                the teleop nodes, and the Fast DDS discovery server. No GUI.
+#                the teleop nodes, the sensor drivers (with Arducam's ToF SDK), and the Fast DDS
+#                discovery server. No GUI.
 #   workstation  RViz (MoveIt panel, arm marker), the joystick driver, and the IMU driver and
 #                its validation (pico_lsm6ds3_ros2, the imu profile).
 #
 # The compose files in this directory build and run them.
+#
+# RUN uses /bin/sh (hence "." for source): podman's default image format has no SHELL.
 
 ARG ROS_DISTRO=jazzy
 
 # --- common base: a user matching the host, the entrypoint --------------------------------------
-FROM ros:${ROS_DISTRO}-ros-base AS base
+# The full name: podman has no default registry
+FROM docker.io/library/ros:${ROS_DISTRO}-ros-base AS base
 ARG HOST_UID=1000
 ARG HOST_GID=1000
 ENV DEBIAN_FRONTEND=noninteractive \
     WORKSPACE=/opt/lekiwi_ws
-SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
 # The image's 'ubuntu' user (uid 1000) is replaced by 'lekiwi' with the host's uid and gid, so
 # files and sockets shared with the host (X11, devices) have matching owners.
@@ -29,6 +33,7 @@ RUN if id -u ubuntu >/dev/null 2>&1; then userdel -r ubuntu; fi \
 
 RUN apt-get update && rosdep update --rosdistro "${ROS_DISTRO}" && rm -rf /var/lib/apt/lists/*
 
+COPY docker/install-dependencies.sh /usr/local/bin/install-dependencies
 COPY docker/entrypoint.sh /entrypoint.sh
 ENTRYPOINT ["/entrypoint.sh"]
 CMD ["bash"]
@@ -50,22 +55,38 @@ COPY --from=manifests /tmp/manifests /tmp/manifests
 # dependency that cannot be resolved fails the build. (ament_python: Arducam's package.xml lists
 # the build type as a build tool; it is not a rosdep key. rviz_default_plugins, rviz_imu_plugin:
 # pico_lsm6ds3_ros2's validation.launch.py, which runs on the workstation.)
-RUN apt-get update \
-    && rosdep install -y --from-paths /tmp/manifests --ignore-src --rosdistro "${ROS_DISTRO}" \
-        --dependency-types build --dependency-types buildtool --dependency-types build_export \
-        --dependency-types buildtool_export --dependency-types exec \
-        --skip-keys "rviz2 rviz_default_plugins rviz_imu_plugin moveit_ros_visualization joint_state_publisher_gui ament_python" \
+RUN install-dependencies "rviz2 rviz_default_plugins rviz_imu_plugin moveit_ros_visualization joint_state_publisher_gui ament_python" \
     && rm -rf /var/lib/apt/lists/* /tmp/manifests
+# Arducam's ToF SDK, which rosdep does not know. Without it arducam_tof_ros2 is built without its
+# node. Both packages: the SDK needs the second one to load, but does not declare it.
+RUN curl -fsSL --compressed https://arducam.github.io/arducam_ppa/KEY.gpg \
+        -o /usr/share/keyrings/arducam-keyring.asc \
+    && echo "deb [signed-by=/usr/share/keyrings/arducam-keyring.asc] https://arducam.github.io/arducam_ppa linux main" \
+        > /etc/apt/sources.list.d/arducam.list \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends arducam-tof-sdk-dev arducam-config-parser-dev \
+    && rm -rf /var/lib/apt/lists/*
 
-FROM robot-deps AS robot
+FROM robot-deps AS robot-build
+RUN apt-get update && apt-get install -y --no-install-recommends ccache \
+    && rm -rf /var/lib/apt/lists/*
 COPY third_party ${WORKSPACE}/third_party
 # colcon.meta: per-package build settings (e.g. a compile fix for ldlidar_stl_ros2)
 COPY colcon.meta ${WORKSPACE}/colcon.meta
 COPY src ${WORKSPACE}/src
-RUN cd ${WORKSPACE} \
-    && source /opt/ros/${ROS_DISTRO}/setup.bash \
-    && colcon build --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
-    && rm -rf build log
+# One package at a time, with a job for each 2 GB of free memory: a Pi would run out of it. ccache is
+# kept between builds: compiling with emulation is slow.
+RUN --mount=type=cache,target=/root/.cache/ccache \
+    export CMAKE_C_COMPILER_LAUNCHER=ccache CMAKE_CXX_COMPILER_LAUNCHER=ccache \
+    && jobs=$(awk -v n="$(nproc)" '/^MemAvailable/ {j = int($2 / 2e6); print (j < 1 ? 1 : j > n ? n : j)}' /proc/meminfo) \
+    && echo "$jobs jobs" && export MAKEFLAGS=-j$jobs \
+    && cd ${WORKSPACE} \
+    && . /opt/ros/${ROS_DISTRO}/setup.sh \
+    && colcon build --executor sequential --cmake-args -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+
+# Only the result, in one layer: an update of the workspace is a small download for the robot
+FROM robot-deps AS robot
+COPY --from=robot-build ${WORKSPACE}/install ${WORKSPACE}/install
 USER lekiwi
 WORKDIR /home/lekiwi
 
@@ -76,12 +97,7 @@ COPY --from=manifests /tmp/manifests /tmp/manifests
 # loads the SRDF and the IK plugin) and the launch files, for every package in the workspace
 # (so a package like manipulator, my own robot, is included). Not the servo driver (and colcon ignores it and the
 # teleop nodes, which run on the robot).
-RUN apt-get update \
-    && rosdep install -y --rosdistro "${ROS_DISTRO}" --ignore-src \
-        --from-paths /tmp/manifests \
-        --dependency-types build --dependency-types buildtool --dependency-types build_export \
-        --dependency-types buildtool_export --dependency-types exec \
-        --skip-keys "waveshare_servos ament_python" \
+RUN install-dependencies "waveshare_servos ament_python" \
     && rm -rf /var/lib/apt/lists/* /tmp/manifests
 
 FROM workstation-deps AS workstation
@@ -90,7 +106,7 @@ COPY third_party ${WORKSPACE}/third_party
 COPY colcon.meta ${WORKSPACE}/colcon.meta
 COPY src ${WORKSPACE}/src
 RUN cd ${WORKSPACE} \
-    && source /opt/ros/${ROS_DISTRO}/setup.bash \
+    && . /opt/ros/${ROS_DISTRO}/setup.sh \
     && colcon build --cmake-args -DBUILD_TESTING=OFF \
         --packages-ignore waveshare_servos lekiwi_teleop \
     && rm -rf build log

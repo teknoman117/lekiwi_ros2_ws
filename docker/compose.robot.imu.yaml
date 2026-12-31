@@ -1,0 +1,28 @@
+# Robot, only the IMU's check: the whole IMU stack here (the driver, Madgwick), RViz on the
+# workstation (compose.workstation.yaml, profile imu-robot). Instead of the other modes, not
+# alongside them: the check's TF puts imu_link under odom, where the robot model has it on the top
+# plate. No servo bus. Usage, and the other modes: compose.robot.yaml.
+#
+# In every mode's file the service is called robot, so that only one mode can run: starting
+# another mode replaces it.
+name: lekiwi-robot
+
+services:
+  discovery:
+    extends:
+      file: compose.robot.common.yaml
+      service: base
+    image: ${ROBOT_IMAGE:-lekiwi:robot}
+    command: fastdds discovery --server-id 0 --udp-port ${DISCOVERY_PORT:-11811}
+    restart: unless-stopped
+
+  robot:
+    extends:
+      file: compose.robot.common.yaml
+      service: hardware
+    image: ${ROBOT_IMAGE:-lekiwi:robot}
+    depends_on: [discovery]
+    command: >-
+      ros2 launch manipulator imu_test_robot.launch.py
+      device:=${IMU_DEVICE:-}
+    restart: "no"

@@ -1,0 +1,60 @@
+# What the robot's services share. Not started itself: the compose.robot.*.yaml files, one for each
+# mode, extend these services.
+#
+# Works with docker compose, and with podman-compose, rootless: 1.0.6 (Ubuntu 24.04's) and 1.6.0.
+# 1.0.6 ignores without a word: profiles and ipc. Hence one file for each mode, and /dev/shm as a
+# volume. With docker on the robot, add compose.robot.docker.yaml.
+#
+# (Anchors, not "extends", within this file: that version does not follow a second extends.
+# No relative volumes here: podman-compose 1.6 resolves them wrongly in an extended file.)
+x-base: &base
+  build:
+    context: ..
+    dockerfile: docker/Dockerfile
+    target: robot
+    args:
+      HOST_UID: ${HOST_UID:-1000}
+      HOST_GID: ${HOST_GID:-1000}
+  network_mode: host
+  init: true           # forwards signals to the ROS processes
+  # docker: the image's user, who has the host user's ids. Rootless podman: root, which is the user
+  # who starts the container, and nobody else outside it (configure.sh). Not userns_mode: keep-id,
+  # which copies the whole image for each new version: minutes, on an SD card.
+  user: ${CONTAINER_USER:-lekiwi}
+  environment:
+    ROS_DOMAIN_ID: ${ROS_DOMAIN_ID:-0}
+    ROS_DISCOVERY_SERVER: 127.0.0.1:${DISCOVERY_PORT:-11811}
+
+services:
+  base:
+    <<: *base
+    volumes:
+      # Fast DDS's shared-memory transport, between the containers and with the host's processes
+      - /dev/shm:/dev/shm
+
+  # A service that uses the robot's devices
+  hardware:
+    <<: *base
+    volumes:
+      # All devices, not a list of them: the numbers of the cameras' /dev/media* and /dev/video*
+      # change between boots, and joysticks and the IMU are plugged in later. The container's user
+      # can open what the host user's groups allow, no more.
+      - /dev:/dev
+      - /dev/shm:/dev/shm             # as above: podman puts its own over the one in /dev
+    # docker: the host groups of the devices. Compose rejects repeated ids: configure.sh replaces a
+    # repeat with an unused id, and the defaults are distinct. podman ignores them, for the
+    # annotation: it keeps all groups of the user who starts the container.
+    group_add:
+      - "${SERIAL_GID:-20}"           # the servo port
+      - "${INPUT_GID:-65534}"         # the joystick, the IMU
+      - "${LIDAR_GID:-65533}"         # the lidar's port
+      - "${VIDEO_GID:-44}"            # the cameras
+    annotations:
+      run.oci.keep_original_groups: "1"
+    # Arducam's SDK reads the board's model in /sys/firmware, which containers hide. The option for
+    # that differs between docker and podman (configure.sh); the default changes nothing.
+    security_opt:
+      - ${FIRMWARE_OPT:-label=disable}
+    # Stop it like Ctrl-C: the servo driver stops the wheels only on a clean shutdown
+    stop_signal: SIGINT
+    stop_grace_period: 20s

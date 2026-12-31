@@ -1,0 +1,39 @@
+# Robot, building a map: robot.launch.py with slam_toolbox, Nav2 and twist_mux. Save the map from
+# the shell (compose.robot.shell.yaml) into /maps (MAPS_DIR): README.md, Navigation. Usage, and the
+# other modes: compose.robot.yaml.
+#
+# In every mode's file the service is called robot, so that only one mode can run: starting
+# another mode replaces it.
+name: lekiwi-robot
+
+services:
+  discovery:
+    extends:
+      file: compose.robot.common.yaml
+      service: base
+    image: ${ROBOT_IMAGE:-lekiwi:robot}
+    command: fastdds discovery --server-id 0 --udp-port ${DISCOVERY_PORT:-11811}
+    restart: unless-stopped
+
+  robot:
+    extends:
+      file: compose.robot.common.yaml
+      service: hardware
+    image: ${ROBOT_IMAGE:-lekiwi:robot}
+    depends_on: [discovery]
+    volumes:
+      # slam_toolbox's maps: mapping saves here, localization loads NAV_MAP from here. Create it before
+      # the first start: the container's user must own it (configure.sh does).
+      - ${MAPS_DIR:-../maps}:/maps
+    environment:
+      USE_MOCK_HARDWARE: ${USE_MOCK_HARDWARE:-false}    # compose.robot.mock.yaml: true
+    command: >-
+      bash -c 'exec ros2 launch manipulator robot.launch.py use_mock_hardware:=$$USE_MOCK_HARDWARE "$$@"' robot
+      nav:=mapping
+      port:=${SERIAL_DEVICE:-/dev/ttyACM0}
+      marker_mode:=${MARKER_MODE:-free}
+      marker_speed:=${MARKER_SPEED:-0.08}
+      joy:=${ROBOT_JOY:-false}
+      joy_device:=${JOY_DEVICE:-0}
+      joy_deadzone:=${JOY_DEADZONE:-0.166}
+    restart: unless-stopped
